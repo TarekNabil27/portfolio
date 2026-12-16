@@ -1,0 +1,98 @@
+name: Publish portfolio
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/static.yml']
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: portfolio-pages
+  cancel-in-progress: false
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Restore and verify original site files
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag='portfolio-snapshot-v1'
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release download "$tag" --pattern site.zip --repo "$GITHUB_REPOSITORY"
+          fi
+          python3 - <<'PY'
+          import concurrent.futures, hashlib, pathlib, re, time, urllib.request, zipfile
+          base = 'https://tarek-nabil.bountifulberyl16.chatgpt.site/'
+          paths = 'app.js index.html portrait.js style.css voice.js work-gallery.css work-gallery.js'.split()
+          paths += ['assets/' + p for p in 'a2z.mp4 a2z.webp about.webp academy.webp arabic.woff2 cairo.webp campaign.webp eagle.webp elephant.webp glass.webp gorilla.webp horse.webp icons.svg latin.woff2 launch.mp4 licenses.txt lion.webp mosaic.webp mountain.mp4 mountain.webp story.mp4 story.webp tarek.png tn.webp wolf.webp'.split()]
+          paths += [f'assets/trading/2026-{n:02}.webp' for n in (*range(1,8),9,10,11)] + ['assets/trading/gps-trading.webp']
+          paths += [f'assets/voice/{stem}-{n}.mp3' for stem in ('ar-eg','en','ouch-ar','ouch-en') for n in range(4)]
+          paths += [f'assets/work/video-{n:02}.{ext}' for n in range(1,38) for ext in ('mp4','webp') if (n,ext) != (34,'mp4')]
+          assert len(paths) == 132
+          paths.sort()
+          archive = pathlib.Path('site.zip')
+          root = pathlib.Path('site')
+          def write(name, data):
+              p = root / name
+              p.parent.mkdir(parents=True, exist_ok=True)
+              p.write_bytes(data)
+          def fetch(name):
+              for attempt in range(4):
+                  try:
+                      url = base if name == 'index.html' else base + name
+                      with urllib.request.urlopen(url, timeout=80) as response:
+                          data = response.read()
+                      if name == 'index.html':
+                          data = re.sub(rb'<script[^>]*>(?:(?!</script>).)*window\.__CF\$cv\$?params=(?:(?!</script>).)*</script>', b'', data, flags=re.S)
+                      if not data:
+                          raise ValueError('Empty source file: ' + name)
+                      write(name, data)
+                      return
+                  except Exception:
+                      if attempt == 3:
+                          raise
+                      time.sleep(2**attempt)
+          first = not archive.exists()
+          if first:
+              with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+                  list(pool.map(fetch, paths))
+          else:
+              with zipfile.ZipFile(archive) as z:
+                  for name in paths:
+                      write(name, z.read(name))
+          h = hashlib.sha256()
+          for name in paths:
+              h.update(name.encode() + b'\0' + hashlib.sha256((root / name).read_bytes()).digest())
+          expected = 'c7540d5c7ddd5fede9e903be8b0b8d6ef147f365d16d74fa73ce74db2f3cc178'
+          if h.hexdigest() != expected:
+              raise ValueError('Source files differ from the approved portfolio snapshot: ' + h.hexdigest())
+          if first:
+              with zipfile.ZipFile(archive, 'w', zipfile.ZIP_STORED) as z:
+                  for name in paths:
+                      z.write(root / name, name)
+          print('Verified all 132 original site files, including 36 selected-work videos.')
+          PY
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$tag" site.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'Portfolio site snapshot' --notes 'The original public portfolio files for GitHub Pages.'
+          fi
+      - name: Prepare the site artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  publish:
+    needs: snapshot
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
