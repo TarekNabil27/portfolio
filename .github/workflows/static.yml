@@ -2,7 +2,7 @@ name: Publish portfolio
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/static.yml']
+    paths: ['.github/workflows/static.yml', 'index.html']
   workflow_dispatch:
 permissions: {}
 concurrency:
@@ -89,6 +89,20 @@ jobs:
           assert '</head>' in text
           tags = "<meta property=\"og:type\" content=\"website\"><meta property=\"og:title\" content=\"طارق نبيل | Tarek Nabil\"><meta property=\"og:description\" content=\"البورتفوليو الشخصي، صناعة المحتوى والذكاء الاصطناعي والتسويق الرقمي.\"><meta property=\"og:url\" content=\"https://tareknabil27.github.io/portfolio/\"><meta property=\"og:image\" content=\"https://tareknabil27.github.io/target-digital-solutions/og-tarek.jpg\"><meta property=\"og:image:type\" content=\"image/jpeg\"><meta property=\"og:image:width\" content=\"1200\"><meta property=\"og:image:height\" content=\"630\"><meta name=\"twitter:card\" content=\"summary_large_image\">"
           p.write_text(text.replace('</head>', tags + '</head>', 1), encoding='utf-8')
+          PY
+      - name: Apply the reviewed branded portfolio entrance
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/contents/index.html?ref=${GITHUB_SHA}" --jq '.content' | base64 --decode > /tmp/portfolio-index.html
+          python3 - <<'PY'
+          from pathlib import Path
+          replacement = Path('/tmp/portfolio-index.html').read_text(encoding='utf-8')
+          assert 'id="tds-entry-splash"' in replacement and 'id="tds-entry-script"' in replacement
+          target = Path('site/index.html')
+          assert 'assets/tn.webp' in replacement and 'og:image' in replacement
+          target.write_text(replacement, encoding='utf-8')
+          print('Applied the reviewed entry page; all snapshot media files remain unchanged.')
           PY
       - name: Prepare the site artifact
         uses: actions/upload-pages-artifact@v3
